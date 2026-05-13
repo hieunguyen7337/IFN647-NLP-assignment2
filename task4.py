@@ -27,16 +27,16 @@
 #     ModelC_GridSearch.csv   - parameter validation log for Task 4(b)
 #
 # (b) Parameters used in Model_C
-#     - TOP_K_DOCS  : number of top-ranked initial-pass documents treated as
-#                     pseudo-relevant. Larger K brings in noisier feedback;
-#                     smaller K may be too narrow.
-#     - TOP_M_TERMS : number of expansion terms appended to the query.
-#                     Larger M drifts further from the title; smaller M stays
-#                     closer to the original query intent.
-# Validation strategy: grid search over (TOP_K_DOCS, TOP_M_TERMS) measured
+#     - ALPHA : JM mixing weight in the fusion score formula
+#                   Score_C = (1-alpha) * BM25_norm + alpha * JM_norm
+#               alpha=0.0 gives pure normalised BM25; alpha=1.0 gives pure
+#               normalised JM. Values between 0 and 1 blend both signals.
+#               Larger alpha shifts emphasis toward JM smoothing; smaller alpha
+#               keeps BM25 dominant.
+# Validation strategy: grid search over alpha in {0.0, 0.1, ..., 1.0} measured
 # by MAP across all 50 datasets. The full grid is written to
-# ModelC_GridSearch.csv; the (k, m) row with the highest MAP justifies the
-# defaults in task3.py.
+# ModelC_GridSearch.csv; the alpha row with the highest MAP justifies the
+# ALPHA default in task3.py.
 
 import os
 import math
@@ -248,33 +248,32 @@ def bar_chart(df_table, metric_name, summary_label, out_path):
 # by Task 4(b).
 
 def grid_search_model_c(stop_words, topics):
-    k_values = [5, 10, 20, 35]
-    m_values = [5, 10, 20, 30]
+    # Grid search over the ALPHA mixing weight for BM25+JM score fusion.
+    alpha_values = [round(a * 0.1, 1) for a in range(0, 11)]  # 0.0, 0.1, ..., 1.0
 
     results = []
-    for k in k_values:
-        for m in m_values:
-            ap_sum = 0.0
-            n = 0
-            for i in range(101, 151):
-                topic_id = "R" + str(i)
-                dataset_folder = DATASET_ROOT + "/Dataset" + str(i)
-                judge_path = JUDGE_ROOT + "/Dataset" + str(i) + ".txt"
-                if topic_id not in topics:
-                    continue
-                if not os.path.isdir(dataset_folder) or not os.path.isfile(judge_path):
-                    continue
+    for alpha in alpha_values:
+        ap_sum = 0.0
+        n = 0
+        for i in range(101, 151):
+            topic_id = "R" + str(i)
+            dataset_folder = DATASET_ROOT + "/Dataset" + str(i)
+            judge_path = JUDGE_ROOT + "/Dataset" + str(i) + ".txt"
+            if topic_id not in topics:
+                continue
+            if not os.path.isdir(dataset_folder) or not os.path.isfile(judge_path):
+                continue
 
-                coll = docParser(stop_words, dataset_folder)
-                scores = model_c(coll, topics[topic_id], k, m)
-                ranked = [d for d, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))]
-                relmap = load_relevance(judge_path)
-                ap_sum += average_precision(ranked, relmap)
-                n += 1
+            coll = docParser(stop_words, dataset_folder)
+            scores = model_c(coll, topics[topic_id], alpha)
+            ranked = [d for d, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))]
+            relmap = load_relevance(judge_path)
+            ap_sum += average_precision(ranked, relmap)
+            n += 1
 
-            map_score = ap_sum / n if n > 0 else 0.0
-            results.append({"TOP_K_DOCS": k, "TOP_M_TERMS": m, "MAP": map_score})
-            print(f"  grid k={k:2d}, m={m:2d}  ->  MAP={map_score:.4f}")
+        map_score = ap_sum / n if n > 0 else 0.0
+        results.append({"ALPHA": alpha, "MAP": map_score})
+        print(f"  grid alpha={alpha:.1f}  ->  MAP={map_score:.4f}")
 
     return pd.DataFrame(results)
 
@@ -326,7 +325,7 @@ def main():
     grid.to_csv(RESULTS_DIR + "/ModelC_GridSearch.csv",
                 float_format="%.4f", index=False)
     best = grid.sort_values("MAP", ascending=False).iloc[0]
-    print(f"Best setting: k={int(best['TOP_K_DOCS'])} m={int(best['TOP_M_TERMS'])} MAP={best['MAP']:.4f}")
+    print(f"Best setting: alpha={best['ALPHA']:.1f}  MAP={best['MAP']:.4f}")
 
 if __name__ == "__main__":
     main()
