@@ -27,16 +27,16 @@
 #     ModelC_GridSearch.csv   - parameter validation log for Task 4(b)
 #
 # (b) Parameters used in Model_C
-#     - ALPHA : JM mixing weight in the fusion score formula
-#                   Score_C = (1-alpha) * BM25_norm + alpha * JM_norm
-#               alpha=0.0 gives pure normalised BM25; alpha=1.0 gives pure
-#               normalised JM. Values between 0 and 1 blend both signals.
-#               Larger alpha shifts emphasis toward JM smoothing; smaller alpha
-#               keeps BM25 dominant.
-# Validation strategy: grid search over alpha in {0.0, 0.1, ..., 1.0} measured
-# by MAP across all 50 datasets. The full grid is written to
-# ModelC_GridSearch.csv; the alpha row with the highest MAP justifies the
-# ALPHA default in task3.py.
+#     - TOP_K_DOCS : number of top-ranked Pass-1 (JM) documents treated as
+#                    pseudo-relevant for estimating the Relevance Language
+#                    Model P(w|R). Larger K incorporates more document
+#                    evidence but may include noisy non-relevant documents,
+#                    causing drift in the relevance model; smaller K stays
+#                    closer to the initial query but captures less feedback.
+# Validation strategy: grid search over TOP_K_DOCS in {3, 5, 10, 15, 20}
+# measured by MAP across all 50 datasets. The full grid is written to
+# ModelC_GridSearch.csv; the K value with the highest MAP justifies the
+# TOP_K_DOCS default in task3.py.
 
 import os
 import math
@@ -248,11 +248,11 @@ def bar_chart(df_table, metric_name, summary_label, out_path):
 # by Task 4(b).
 
 def grid_search_model_c(stop_words, topics):
-    # Grid search over the ALPHA mixing weight for BM25+JM score fusion.
-    alpha_values = [round(a * 0.1, 1) for a in range(0, 11)]  # 0.0, 0.1, ..., 1.0
+    # Grid search over TOP_K_DOCS for JM + PRF + KL-divergence re-ranking.
+    k_values = [3, 5, 10, 15, 20]
 
     results = []
-    for alpha in alpha_values:
+    for k in k_values:
         ap_sum = 0.0
         n = 0
         for i in range(101, 151):
@@ -265,15 +265,15 @@ def grid_search_model_c(stop_words, topics):
                 continue
 
             coll = docParser(stop_words, dataset_folder)
-            scores = model_c(coll, topics[topic_id], alpha)
+            scores = model_c(coll, topics[topic_id], k)
             ranked = [d for d, _ in sorted(scores.items(), key=lambda x: (-x[1], x[0]))]
             relmap = load_relevance(judge_path)
             ap_sum += average_precision(ranked, relmap)
             n += 1
 
         map_score = ap_sum / n if n > 0 else 0.0
-        results.append({"ALPHA": alpha, "MAP": map_score})
-        print(f"  grid alpha={alpha:.1f}  ->  MAP={map_score:.4f}")
+        results.append({"TOP_K_DOCS": k, "MAP": map_score})
+        print(f"  grid k={k:2d}  ->  MAP={map_score:.4f}")
 
     return pd.DataFrame(results)
 
@@ -325,7 +325,7 @@ def main():
     grid.to_csv(RESULTS_DIR + "/ModelC_GridSearch.csv",
                 float_format="%.4f", index=False)
     best = grid.sort_values("MAP", ascending=False).iloc[0]
-    print(f"Best setting: alpha={best['ALPHA']:.1f}  MAP={best['MAP']:.4f}")
+    print(f"Best setting: k={int(best['TOP_K_DOCS'])}  MAP={best['MAP']:.4f}")
 
 if __name__ == "__main__":
     main()
