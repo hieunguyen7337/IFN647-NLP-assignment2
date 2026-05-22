@@ -1,7 +1,7 @@
 metric,model_a,model_b,t_stat,p_value,significant_at_0.05
-AP,ModelC,Baseline1,-0.1494,0.8818,False
-AP,ModelC,Baseline2,0.7334,0.4668,False
-P@10,ModelC,Baseline1,0.5774,0.5663,False
-P@10,ModelC,Baseline2,0.9615,0.341,False
-DCG@10,ModelC,Baseline1,0.0448,0.9644,False
-DCG@10,ModelC,Baseline2,0.9502,0.3467,False
+AP,ModelC,Baseline1,0.2907,0.7725,False
+AP,ModelC,Baseline2,1.4649,0.1493,False
+P@10,ModelC,Baseline1,1.5275,0.1331,False
+P@10,ModelC,Baseline2,2.1685,0.035,True
+DCG@10,ModelC,Baseline1,0.7445,0.4601,False
+DCG@10,ModelC,Baseline2,1.9662,0.055,False
