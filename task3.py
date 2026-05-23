@@ -1,167 +1,147 @@
-# Task 2. Custom Model - Model_C: BM25 with Pseudo-Relevance Feedback
-# Design your own ranking model, Model_C, leveraging knowledge from this unit,
-# such as learning to rank and pseudo relevance techniques, to rank documents
-# in each dataset. Model_C must operate using the same inputs and produce
-# outputs in a consistent format as in Task 1.
+# Task 2 - Model_C: JM Pseudo-Relevance Feedback + KL-Divergence Re-ranking
 #
-# Inputs:
-#   - All topics provided in Topics.txt
-#   - All datasets contained in Doc_Collection.zip
+# Two-pass ranking that leverages pseudo relevance feedback (Week 6, slide 17)
+# and the relevance language model / KL-divergence re-ranking framework
+# (Week 8, slides 14-22).
 #
-# Outputs:
-#   - Ranked document lists from the databases are saved as text files for
-#     all topics. For example, for topic R135:
-#         Model_C -> ModelC_R135_Ranking.dat
-#   - All output files must be saved in the folder ModelOutputs
+#   Step 1: parse the dataset into a Doc collection.
+#   Step 2: Pass 1 - JM query-likelihood ranking (same as Baseline2).
+#   Step 3: take the top-K documents from Pass 1 as pseudo-relevant.
+#   Step 4: estimate the relevance language model
+#               P(w|R) = sum_{d in top-K}  P(w|d) * P(Q|d) / Z
+#           where P(w|d) is the JM-smoothed unigram distribution and Z is
+#           the sum of the (un-normalised) likelihoods over the top-K docs.
+#   Step 5: Pass 2 - re-rank ALL documents by the negative KL-divergence
+#               score(D) = -KL(R || D) = sum_w P(w|R) * log10 P(w|D)
+#   Step 6: sort descending, save to ModelOutputs/ModelC_R{i}_Ranking.dat.
 #
-# Algorithm
-#   Step 1) Parse the dataset into a Doc collection.
-#   Step 2) Compute df and an initial BM25 ranking using only the topic title.
-#   Step 3) Treat the top-K documents from that initial ranking as pseudo-
-#           relevant feedback.
-#   Step 4) Pool the terms of those K documents weighted by their in-document
-#           frequency, remove terms already in the query, and pick the top-M.
-#   Step 5) Build an expanded query containing the original title terms with
-#           their original qf plus the M feedback terms each with qf=1.
-#   Step 6) Re-rank every document with BM25 against the expanded query.
-#   Step 7) Save the resulting ranking to ModelC_R{i}_Ranking.dat.
-#
-# Differences from the two baselines
-#   - Baseline1 ranks once with the bare topic title using BM25.
-#   - Baseline2 ranks once with the bare topic title using a JM-smoothed
-#     query-likelihood language model.
-#   - Model_C runs BM25 twice and uses the first-pass top-K results as a
-#     proxy for relevance judgements, exploiting document-side evidence
-#     that is not visible to either baseline.
-#
-# Parameters TOP_K_DOCS and TOP_M_TERMS are tuned by the grid search in
-# task4.py; the defaults below are the (k, m) combination that produced
-# the highest MAP across all 50 datasets.
+# Differences from the two baselines:
+#   - Baseline1 (BM25) and Baseline2 (JM) are single-pass and use only the
+#     bare topic title.
+#   - Model_C is two-pass: it harvests document-side evidence from the top-K
+#     Pass-1 documents and re-ranks via KL-divergence against a smoothed
+#     relevance model, so terms that frequently co-occur with the query in
+#     likely-relevant documents pull related documents up the ranking.
 
 import os
+import math
 
 from task1 import (
-    docParser,
-    topicsParser,
-    df,
-    bm25,
-    STOPWORDS_FILE,
-    DATASET_ROOT,
-    QUERIES_FILE,
-    OUTPUT_DIR,
-    save_ranking,
+    docParser, topicsParser, save_ranking,
+    STOPWORDS_FILE, QUERIES_FILE, DATASET_ROOT, OUTPUT_DIR,
 )
+from task2 import jm_lm, collection_freq, collection_size, LAMBDA
 
-# === PARAMETERS ===========================================================
-# Defaults below are the (k, m) combination that maximised MAP across all
-# 50 datasets in the grid search performed by task4.py. The grid search
-# log is preserved at ModelC_GridSearch.csv.
-TOP_K_DOCS  = 5    # number of top-ranked docs treated as pseudo-relevant
-TOP_M_TERMS = 5    # number of expansion terms appended to the query
+# Number of top-ranked Pass-1 documents treated as pseudo-relevant. Tuned
+# by grid search in task4.py.
+TOP_K_DOCS = 15
 
-# select_expansion_terms
-# Pool the term frequencies of the top-K docs, remove terms already in the
-# query, and return the top-M terms (by accumulated frequency) as a list.
+# Drop relevance-model terms below this probability to keep Pass 2 cheap.
+VOCAB_THRESHOLD = 1e-7
 
-def select_expansion_terms(coll, ranked, query_terms, k, m):
-    expansion_counts = {}
-    for doc_id, _ in ranked[:k]:
-        if doc_id not in coll:
+
+# Convert {docID: log10_score} into a probability distribution that sums
+# to 1, using max-stabilised exponentiation (log-sum-exp in base 10).
+def _normalize_log_scores(log_scores):
+    finite = {d: s for d, s in log_scores.items() if s != float("-inf")}
+    if not finite:
+        return {d: 0.0 for d in log_scores}
+    max_s = max(finite.values())
+    exp_s = {d: 10 ** (s - max_s) for d, s in finite.items()}
+    Z = sum(exp_s.values())
+    weights = {d: v / Z for d, v in exp_s.items()}
+    for d in log_scores:
+        if d not in weights:
+            weights[d] = 0.0
+    return weights
+
+
+# Estimate the relevance language model P(w|R) from the top-K pseudo-
+# relevant documents (Step 4).
+def estimate_relevance_model(coll, top_k_ranked, cf, coll_len, lambda_=LAMBDA):
+    weights = _normalize_log_scores(dict(top_k_ranked))
+
+    P_w_R = {}
+    for doc_id, weight in weights.items():
+        if weight == 0.0:
             continue
-        for term, freq in coll[doc_id].terms.items():
-            if term in query_terms:
-                continue
-            if term in expansion_counts:
-                expansion_counts[term] += freq
-            else:
-                expansion_counts[term] = freq
-    # print(expansion_counts)
+        doc = coll[doc_id]
+        D_len = doc.get_doc_size()
+        if D_len == 0:
+            continue
+        for term, freq in doc.terms.items():
+            c_w   = cf.get(term, 0)
+            P_w_d = (1 - lambda_) * (freq / D_len) + lambda_ * (c_w / coll_len)
+            P_w_R[term] = P_w_R.get(term, 0.0) + weight * P_w_d
 
-    # sort by accumulated frequency desc, break ties by term for stable output
-    sorted_terms = sorted(expansion_counts.items(), key=lambda x: (-x[1], x[0]))
-    # print(sorted_terms[:m])
-    return [term for term, _ in sorted_terms[:m]]
+    return {w: p for w, p in P_w_R.items() if p > VOCAB_THRESHOLD}
 
-# expand_query
-# Merge the original parsed query with the M feedback terms. Original qf
-# values are preserved; newly added expansion terms get qf=1 by default.
 
-def expand_query(query_terms, expansion_terms):
-    expanded = dict(query_terms)
-    for term in expansion_terms:
-        if term in expanded:
-            expanded[term] += 1
+# -KL(R || D) for a single document; the JM smoothing ensures log10(P_w_d)
+# is always defined.
+def kl_divergence_score(doc, P_w_R, cf, coll_len, lambda_=LAMBDA):
+    D_len = doc.get_doc_size()
+    if D_len == 0:
+        return float("-inf")
+
+    score = 0.0
+    for term, p_w_r in P_w_R.items():
+        freq  = doc.terms.get(term, 0)
+        c_w   = cf.get(term, 0)
+        P_w_d = (1 - lambda_) * (freq / D_len) + lambda_ * (c_w / coll_len)
+        if P_w_d > 0:
+            score += p_w_r * math.log10(P_w_d)
         else:
-            expanded[term] = 1
-    # print(expanded)
-    return expanded
+            score += p_w_r * math.log10(lambda_ * (c_w / coll_len + 1e-15))
+    return score
 
-# model_c
-# Full PRF pipeline for a single (collection, query) pair. Returns the
-# final {docID: score} dictionary produced by the second-pass BM25 ranking.
 
-def model_c(coll, query_terms, k=TOP_K_DOCS, m=TOP_M_TERMS):
-    df_dict = df(coll)
-    # print(df_dict)
+# Two-pass pipeline for a single (collection, query) pair.
+def model_c(coll, query_terms, k=TOP_K_DOCS):
+    cf       = collection_freq(coll)
+    coll_len = collection_size(coll)
 
-    # Step 2) first-pass BM25 ranking with the bare title query
-    initial_scores = bm25(coll, query_terms, df_dict)
-    initial_ranked = sorted(initial_scores.items(), key=lambda x: (-x[1], x[0]))
-    # print(initial_ranked[:k])
+    # Pass 1: JM query-likelihood
+    jm_scores = jm_lm(coll, query_terms)
+    jm_ranked = sorted(jm_scores.items(), key=lambda x: (-x[1], x[0]))
 
-    # Step 4-5) build expanded query from the pseudo-relevant docs
-    expansion_terms = select_expansion_terms(coll, initial_ranked, query_terms, k, m)
-    expanded_query  = expand_query(query_terms, expansion_terms)
-    # print(expanded_query)
+    # Pass 2: relevance model + KL re-ranking
+    top_k = jm_ranked[:k]
+    P_w_R = estimate_relevance_model(coll, top_k, cf, coll_len)
 
-    # Step 6) second-pass BM25 ranking with the expanded query
-    return bm25(coll, expanded_query, df_dict)
+    kl_scores = {}
+    for docID, doc in coll.items():
+        kl_scores[docID] = kl_divergence_score(doc, P_w_R, cf, coll_len)
 
-# Main
-# Run Model_C over all 50 datasets and save the corresponding ranking files.
+    return kl_scores
+
 
 def main():
-    # load stop words from file
     with open(STOPWORDS_FILE, "r", encoding="utf-8") as f:
-        stop_words_string = f.read().strip()
-        stop_words_list = stop_words_string.split(",")
-    # print(stop_words_list)
+        stop_words = f.read().strip().split(",")
 
-    # parse all 50 topics (R101 - R150), title only
-    topics = topicsParser(QUERIES_FILE, stop_words_list)
-    # print(topics)
+    topics = topicsParser(QUERIES_FILE, stop_words)
 
     for i in range(101, 151):
         topic_id = "R" + str(i)
         dataset_folder = DATASET_ROOT + "/Dataset" + str(i)
 
-        if not os.path.isdir(dataset_folder):
-            print("[skip] " + dataset_folder + " not found")
-            continue
-        if topic_id not in topics:
-            print("[skip] no topic found for " + topic_id)
+        if not os.path.isdir(dataset_folder) or topic_id not in topics:
             continue
 
-        # call the parsing function
-        doc_collection = docParser(stop_words_list, dataset_folder)
-        # print(doc_collection)
+        coll   = docParser(stop_words, dataset_folder)
+        scores = model_c(coll, topics[topic_id]["terms"], TOP_K_DOCS)
 
-        # Model_C scores with pseudo-relevance feedback
-        scores = model_c(doc_collection, topics[topic_id], TOP_K_DOCS, TOP_M_TERMS)
-        # print(scores)
-
-        # sort descending by score, break ties by docID
         ranked = sorted(scores.items(), key=lambda x: (-x[1], x[0]))
-        # print(ranked)
 
-        # write the .dat file and print the top-10 appendix
-        save_ranking(ranked, topic_id, "ModelC", OUTPUT_DIR, "ModelC_Score")
+        save_ranking(ranked, topic_id, "ModelC", OUTPUT_DIR,
+                     "ModelC_Score", title=topics[topic_id]["title"])
 
-        # print top-10 documents in descending order
         print(topic_id + " (Doc_ID ModelC_Score):")
         for doc_id, score in ranked[:10]:
             print(doc_id + " " + str(score))
         print()
+
 
 if __name__ == "__main__":
     main()

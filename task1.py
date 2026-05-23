@@ -1,449 +1,276 @@
-# Task 1. Baseline Models (Part A): BM25-based IR Model - Baseline1
-# Design two baseline models, Baseline1 and Baseline2, by extending the BM25-based
-# information retrieval model and the Jelinek-Mercer (JM) smoothing language model,
-# respectively. Both models must operate using the same inputs and produce outputs
-# in a consistent format.
+# Task 1 (a) - Baseline1: BM25-based information retrieval model
 #
-# Inputs:
-#   - All topics provided in Topics.txt
-#   - All datasets contained in Doc_Collection.zip
+# For each topic i, use its title as query Q_i to compute the BM25 score
+# (Equation 1) for every document D in dataset Dataset_i, then save the
+# ranking to ModelOutputs/Baseline1_R{i}_Ranking.dat.
 #
-# Outputs:
-#   - Ranked document lists from the databases are saved as text files for all
-#     topics. For example, for topic R135:
-#         Baseline 1 -> Baseline1_R135_Ranking.dat
-#         Baseline 2 -> Baseline2_R135_Ranking.dat
-#   - All output files must be saved in the folder ModelOutputs
+#   BM25(D, Q) = sum_{t in Q} log10(1 + (N - n_t + 0.5)/(n_t + 0.5))
+#                             * ((k1+1) * f_t) / (K + f_t)
+#                             * ((k2+1) * qf_t) / (k2 + qf_t)
 #
-# You are required to apply:
-#   - Equation 1 for Baseline 1 (BM25-based model)
-#   - Equation 2 for Baseline 2 (JM smoothing language model)
-#
-# For each topic i, use its title as a query Qi to compute the BM25 score
-# (Baseline 1) and the JM-smoothed likelihood ranking score (Baseline 2) for
-# every document D in the corresponding dataset Dataset_i.
-#
-# Equation 1 (BM25):
-#     BM25(D, Q) = sum_{t in Q} log( 1 + (N - n_t + 0.5) / (n_t + 0.5) )
-#                                * ((k1 + 1) * f_t / (K + f_t))
-#                                * ((k2 + 1) * qf_t / (k2 + qf_t))
-# where k1 = 1.2, k2 = 500, b = 0.75, K = k1 * ((1 - b) + b * dl / avdl),
-# dl is document D's length and avdl is the average length of a document in
-# the dataset Dataset_i. The parameter meanings:
-#     N    : total number of documents in Dataset_i
-#     n_t  : number of documents in Dataset_i that contain term t
-#     f_t  : frequency of term t in document D
-#     qf_t : frequency of term t in the query Q
-#
-# This module also defines the shared helpers used by task2 and task3:
-# the Doc class, preprocess_text, docParser, queryParser, topicsParser,
-# df and avg_len.
+# where k1 = 1.2, k2 = 500, b = 0.75, K = k1*((1-b) + b*dl/avdl),
+#       N    : total number of documents in Dataset_i
+#       n_t  : number of documents in Dataset_i that contain term t
+#       f_t  : frequency of term t in document D
+#       qf_t : frequency of term t in the query Q
+#       dl   : document length, avdl: average document length
 
 import os
 import math
 from nltk.stem import SnowballStemmer
 
-# Porter2 stemmer - NLTK ships the Snowball/Porter2 algorithm. Functionally
-# equivalent to the stemming.porter2.stem() used in Assignment 1.
+# Porter2 stemmer (same algorithm as stemming.porter2 used in Asm1).
 _stemmer = SnowballStemmer("english")
 
 def stem(word):
     return _stemmer.stem(word)
 
-# === PARAMETERS ===========================================================
-# All paths are local to this folder so the submission runs stand-alone.
-STOPWORDS_FILE = "common-english-words.txt"
-DATASET_ROOT   = "DataSets"          # Dataset101 ... Dataset150
-QUERIES_FILE   = "Queries-1.txt"     # 50 topic definitions
-OUTPUT_DIR     = "ModelOutputs"      # ranked .dat files saved here
 
-# BM25 parameters as specified in the assignment brief.
+# File / folder names. The spec uses Topics.txt, Doc_Collection/,
+# Relevant_Judgements/; local copies may carry the Asm1 names instead.
+def _resolve_existing(*candidates):
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return candidates[0]
+
+STOPWORDS_FILE = "common-english-words.txt"
+QUERIES_FILE   = _resolve_existing("Topics.txt", "Queries-1.txt")
+DATASET_ROOT   = _resolve_existing("Doc_Collection", "DataSets")
+OUTPUT_DIR     = "ModelOutputs"
+
+# BM25 parameters fixed by the brief.
 BM25_K1 = 1.2
 BM25_K2 = 500
 BM25_B  = 0.75
 
-# Step 1) Document Reading and Processing
-# The function reads all files from the input folder. For each file, it extracts
-# the document ID and terms, and represents each document as a Doc object.
-# You are required to define a Doc class using a Bag-of-Words representation with
-# the following specifications:
-#   - The Doc class must include a document identifier attribute, docID, which
-#     is assigned the value of the itemid attribute in the <newsitem ...> tag
-#     of the XML file.
-#   - Each Doc object should be initialized with three attributes:
-#       o docID    : the document identifier
-#       o terms    : an empty dictionary storing term-frequency pairs of the
-#                    form {string term : int frequency}
-#       o doc_size : attribute representing the document length
-#   - Additional methods such as get_docID(), get_termList(), get_doc_size(),
-#     set_doc_size() and add_term() are defined below.
 
+# Doc class - bag-of-words representation of a single XML document.
+#   docID    : itemid attribute from the <newsitem ...> tag
+#   terms    : {term: frequency} for non-stop, stemmed terms in <text>
+#   doc_size : document length (raw word count before numeric removal)
 class Doc:
     def __init__(self, docID, terms, doc_size):
-        self.docID = docID         # document identifier
-        self.terms = terms         # dictionary storing term-frequency pairs
-        self.doc_size = doc_size   # document length
+        self.docID = docID
+        self.terms = terms
+        self.doc_size = doc_size
 
     def get_docID(self):
-        # return the document identifier
         return self.docID
 
     def get_doc_size(self):
-        # return the document length
         return self.doc_size
 
     def set_doc_size(self, doc_size):
-        # set the document length
         self.doc_size = doc_size
 
     def get_termList(self):
-        # return a sorted list of all (term, frequency) pairs occurring in the document
         return sorted(self.terms.items())
 
     def add_term(self, term):
-        # add a new term or increment its frequency if the term already exists
         if term in self.terms:
             self.terms[term] += 1
         else:
             self.terms[term] = 1
 
-# Step 2) Text pre-processing
-# The parsing function must implement basic text pre-processing steps, including
-# tokenization, stop-word removal, and stemming.
-#
-# Tokenization
-#   - word: raw string of characters separated by whitespace, extracted from the
-#     text after removing XML tags, numerical tokens, and basic punctuation.
-#   - term: normalized version of a word obtained after lowercasing, applying
-#     Porter2 stemming, and filtering out stop words and tokens of length <= 2.
-#
-# Stop-word Removal and Stemming
-#   - Read the stop-word file and store the stop words in a list named
-#     stop_wordList. When adding a term to a document, check whether it appears
-#     in stop_wordList; if so, the term should be ignored.
-#   - Apply Porter2 stemming to normalize terms.
 
+# Text pre-processing: strip HTML entities and XML tags, drop punctuation
+# and numeric tokens, lowercase, remove stop-words / short tokens, Porter2
+# stem. Returns the raw word list (for document length) and the stemmed
+# terms.
 def preprocess_text(text, stop_words):
-    extracted_text = text
+    # remove common HTML entities so tokens like "quot" don't survive
+    for entity in ["&quot;", "&amp;", "&lt;", "&gt;", "&apos;"]:
+        text = text.replace(entity, " ")
 
-    # remove HTML entities to prevent artifact tokens like quot, amp, lt
-    html_entities = ["&quot;", "&amp;", "&lt;", "&gt;", "&apos;"]
-    for entity in html_entities:
-        extracted_text = extracted_text.replace(entity, " ")
-    # print(extracted_text)
-
-    # remove all XML tags by scanning for matched < ... > pairs
-    while "<" in extracted_text and ">" in extracted_text:
-        start_idx = extracted_text.find("<")
-        end_idx = extracted_text.find(">", start_idx)
-        if end_idx != -1:
-            target_tag = extracted_text[start_idx:end_idx+1]
-            extracted_text = extracted_text.replace(target_tag, " ")
-        else:
+    # strip XML tags
+    while "<" in text and ">" in text:
+        start = text.find("<")
+        end   = text.find(">", start)
+        if end == -1:
             break
-    # print(extracted_text)
+        text = text.replace(text[start:end+1], " ")
 
-    # remove all punctuation
-    punctuation_marks = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
-    for char in punctuation_marks:
-        extracted_text = extracted_text.replace(char, " ")
-    # print(extracted_text)
+    # drop punctuation
+    for ch in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~":
+        text = text.replace(ch, " ")
 
-    # split the text block into list of words
-    full_word_list = extracted_text.split()
-    # print(full_word_list)
-
-    # remove number from the word list by checking if any digit is in the word
-    word_list = [word for word in full_word_list if not any(c.isdigit() for c in word)]
-    # print(word_list)
+    full_word_list = text.split()
+    # drop tokens containing digits
+    word_list = [w for w in full_word_list if not any(c.isdigit() for c in w)]
 
     terms = []
-    for word in word_list:
-        word_lower = word.lower()
-        # remove stop word by filtering matching unstemmed lowercased word
-        if word_lower not in stop_words and len(word_lower) > 2:
-            # apply stemming algorithm
-            stemmed_word = stem(word_lower)
-            terms.append(stemmed_word)
-    # print(terms)
+    for w in word_list:
+        w = w.lower()
+        if w not in stop_words and len(w) > 2:
+            terms.append(stem(w))
 
     return full_word_list, word_list, terms
 
-# Step 3) Document parsing
-# Read every .xml file in a dataset folder, extract the itemid attribute on the
-# <newsitem ...> tag and the contents of the <text> block, and return a
-# dictionary keyed by docID whose values are Doc objects.
 
+# Document parsing: read every .xml file in folder, extract itemid + <text>,
+# return {docID: Doc}.
 def docParser(stop_words, folder):
-    # This collection is implemented using a dictionary where the key is docID
-    # and value is Doc object
     doc_collection = {}
 
-    # read xml files in the folder
-    files_names = os.listdir(folder)
-    # print(files_names)
+    xml_files = [f for f in os.listdir(folder) if f.endswith(".xml")]
+    for xml_file in xml_files:
+        with open(folder + "/" + xml_file, "r", encoding="utf-8") as f:
+            content = f.read()
 
-    xml_files_names = [file for file in files_names if file.endswith(".xml")]
-    # print(xml_files_names)
+        # itemid attribute on <newsitem ...>
+        docid = content.split('itemid="')[1].split('"')[0]
 
-    for xml_file_name in xml_files_names:
-        # print(xml_file_name)
-
-        with open(folder + "/" + xml_file_name, "r", encoding="utf-8") as xml_file:
-            xml_file_content = xml_file.read()
-
-        # get docid by searching for the content between itemid=" and "
-        docid = xml_file_content.split('itemid="')[1].split('"')[0]
-        # print(docid)
-
-        # get text block by searching for the content between <text> and </text>
-        if "<text>" in xml_file_content and "</text>" in xml_file_content:
-            extracted_text = xml_file_content.split("<text>")[1].split("</text>")[0]
+        # <text> ... </text> block
+        if "<text>" in content and "</text>" in content:
+            text = content.split("<text>")[1].split("</text>")[0]
         else:
-            extracted_text = xml_file_content
-        # print(extracted_text)
+            text = content
 
-        # call the preprocess function to get word list, and terms
-        full_word_list, word_list, terms = preprocess_text(extracted_text, stop_words)
-        # print(full_word_list)
-        # print(word_list)
-        # print(terms)
+        full_word_list, _, terms = preprocess_text(text, stop_words)
 
-        # document length is total words before numeric removal
-        doc_size = len(full_word_list)
-        # print(doc_size)
-
-        # create Doc object with an empty dictionary for terms
-        doc = Doc(docid, {}, 0)
-        doc.set_doc_size(doc_size)
-        # print(doc)
-
-        for term in terms:
-            doc.add_term(term)
-
-        # construct collection of Doc objects
+        doc = Doc(docid, {}, len(full_word_list))
+        for t in terms:
+            doc.add_term(t)
         doc_collection[docid] = doc
-        # print(docid, doc.get_termList())
 
-    # returns the complete collection of Doc objects
-    # print(doc_collection)
     return doc_collection
 
-# Query parsing function
-# Apply exactly the same text transformation and preprocessing steps as those
-# used in document parsing, including tokenization, stop-word removal, and
-# stemming. Returns a dictionary of term-frequency pairs.
 
+# Query parser - apply the same preprocessing as documents and return a
+# {term: qf} bag of words.
 def queryParser(query, stop_words):
-    # call the preprocess function to get word list, and terms
-    full_word_list, word_list, terms = preprocess_text(query, stop_words)
-    # print(terms)
-
-    query_terms = {}
-    for term in terms:
-        # add new term or increment frequency
-        if term in query_terms:
-            query_terms[term] += 1
+    _, _, terms = preprocess_text(query, stop_words)
+    qf = {}
+    for t in terms:
+        if t in qf:
+            qf[t] += 1
         else:
-            query_terms[term] = 1
-    return query_terms
+            qf[t] = 1
+    return qf
 
-# Topics parsing function
-# Read Queries-1.txt, locate every <Query> block, extract the topic number
-# from the <num> Number: line and the title from the <title> line, then
-# parse the title with queryParser. Per the brief, only the title is used
-# as the query Q_i.
 
+# Topics parser - read Topics.txt (or Queries-1.txt). The spec uses
+# <Topic>...</Topic> blocks; Asm1 reuse data uses <Query>...</Query>. Both
+# are handled. Only the <title> is used as the query (per the brief).
+# Returns {topic_id: {"title": str, "terms": {term: qf}}}.
 def topicsParser(filepath, stop_words):
     with open(filepath, "r", encoding="utf-8") as f:
         content = f.read()
-    # print(content)
+
+    if "<Topic>" in content:
+        open_tag, close_tag = "<Topic>", "</Topic>"
+    else:
+        open_tag, close_tag = "<Query>", "</Query>"
 
     topics = {}
+    for block in content.split(open_tag)[1:]:
+        block = block.split(close_tag)[0]
 
-    # split on the <Query> opening tag; first chunk before the first tag is empty
-    query_blocks = content.split("<Query>")
-    for block in query_blocks[1:]:
-        # close at the matching </Query>
-        block = block.split("</Query>")[0]
-        # print(block)
-
-        # extract the topic number, e.g. "<num> Number: R101"
-        num_idx = block.find("<num>")
-        if num_idx == -1:
+        # <num> Number: R101
+        if "<num>" not in block or "<title>" not in block:
             continue
-        num_line = block[num_idx:].split("\n", 1)[0]
+        num_line = block[block.find("<num>"):].split("\n", 1)[0]
         topic_id = num_line.replace("<num>", "").replace("Number:", "").strip()
-        # print(topic_id)
 
-        # extract the title - text after <title> up to the next newline
-        title_idx = block.find("<title>")
-        if title_idx == -1:
-            continue
-        title_line = block[title_idx:].split("\n", 1)[0]
-        title_text = title_line.replace("<title>", "").strip()
-        # print(title_text)
+        title_line = block[block.find("<title>"):].split("\n", 1)[0]
+        title_text = title_line.replace("<title>", "").replace("</title>", "").strip()
 
-        # parse the title with the same preprocessing as documents
-        topics[topic_id] = queryParser(title_text, stop_words)
+        topics[topic_id] = {
+            "title": title_text,
+            "terms": queryParser(title_text, stop_words),
+        }
 
-    # print(topics)
     return topics
 
-# Collection statistics
-# df(coll) returns a dictionary of term document frequencies in the form
-# {term: n_t, ...} where n_t is the number of documents in the collection
-# that contain term t.
 
+# Collection statistics
 def df(coll):
+    # df[t] = number of documents containing term t
     df_dict = {}
-    for docID, doc in coll.items():
-        for term in doc.terms.keys():
-            if term in df_dict:
-                df_dict[term] += 1
-            else:
-                df_dict[term] = 1
-    # print(df_dict)
+    for doc in coll.values():
+        for t in doc.terms.keys():
+            df_dict[t] = df_dict.get(t, 0) + 1
     return df_dict
 
-# avg_len(coll) returns the average document length avdl across all documents
-# in the collection, used by BM25 length normalisation.
-
 def avg_len(coll):
-    totalDocLength = 0
-    # sum of all document lengths
-    for doc in coll.values():
-        totalDocLength += doc.get_doc_size()
-    # print(totalDocLength)
+    if len(coll) == 0:
+        return 0
+    return sum(d.get_doc_size() for d in coll.values()) / len(coll)
 
-    # calculate average document length
-    avg_length = totalDocLength / len(coll) if len(coll) > 0 else 0
-    # print(avg_length)
-    return avg_length
 
-# BM25 scoring (Baseline1)
-# bm25(coll, query_terms, df_dict) returns a {docID: bm25_score} dictionary
-# for every document in the collection coll given a parsed query.
-#   - query_terms : dict {term: qf} produced by queryParser / topicsParser
-#   - df_dict     : dict {term: n_t} produced by df(coll)
-# Uses the Lucene-form IDF log(1 + (N - n_t + 0.5) / (n_t + 0.5)) given in
-# Equation 1 of the brief; this expression is non-negative for every term.
-
+# BM25 - Equation 1 of the brief.
 def bm25(coll, query_terms, df_dict):
-    k1 = BM25_K1
-    b  = BM25_B
-    k2 = BM25_K2
-
-    # total number of documents
-    N = len(coll)
-    # print(N)
-
-    # calculate average document length
+    k1, k2, b = BM25_K1, BM25_K2, BM25_B
+    N     = len(coll)
     L_avg = avg_len(coll)
-    # print(L_avg)
 
-    bm25_scores = {}
-
+    scores = {}
     for docID, doc in coll.items():
-        score = 0.0
         L_d = doc.get_doc_size()
-        K = k1 * ((1 - b) + b * (L_d / L_avg)) if L_avg > 0 else 0
+        K   = k1 * ((1 - b) + b * (L_d / L_avg)) if L_avg > 0 else 0
 
+        score = 0.0
         for term, qf_t in query_terms.items():
             if term not in doc.terms:
                 continue
             f_t = doc.terms[term]
             n_t = df_dict.get(term, 0)
-
-            # idf component - Lucene form, Equation 1 of the brief
-            idf = math.log(1 + (N - n_t + 0.5) / (n_t + 0.5))
-
-            # tf component
-            tf = ((k1 + 1) * f_t) / (K + f_t) if (K + f_t) > 0 else 0
-
-            # query tf component
+            idf = math.log10(1 + (N - n_t + 0.5) / (n_t + 0.5))
+            tf  = ((k1 + 1) * f_t) / (K + f_t) if (K + f_t) > 0 else 0
             qtf = ((k2 + 1) * qf_t) / (k2 + qf_t)
-            # print(idf, tf, qtf)
-
             score += idf * tf * qtf
 
-        bm25_scores[docID] = score
+        scores[docID] = score
 
-    # dictionary of bm25 scores
-    # print(bm25_scores)
-    return bm25_scores
+    return scores
 
-# Output helpers
-# save_ranking writes a ranked list to ModelOutputs/<model>_<topic>_Ranking.dat
-# in the two-column format shown in the brief.
 
-def save_ranking(ranked, topic_id, model_name, output_dir, score_label):
-    # ensure the output directory exists
+# Write a ranked list to ModelOutputs/<model>_<topic>_Ranking.dat using the
+# header format shown in the brief.
+def save_ranking(ranked, topic_id, model_name, output_dir, score_label, title=""):
     if not os.path.isdir(output_dir):
         os.makedirs(output_dir)
 
     out_path = output_dir + "/" + model_name + "_" + topic_id + "_Ranking.dat"
-    # print(out_path)
-
     with open(out_path, "w", encoding="utf-8") as f:
-        # first line carries the topic id and the score label, matching the
-        # example given in the assignment brief
-        f.write("Query " + topic_id + " (Doc_ID  " + score_label + "):\n")
+        f.write('Query is the topic title = "' + title + '"\n')
+        f.write("\n")
+        f.write("Doc_ID  " + score_label + "\n")
         for doc_id, score in ranked:
             f.write(doc_id + " " + str(score) + "\n")
 
-# Main
-# Run Baseline1 over all 50 datasets (Dataset101 ... Dataset150) and save the
-# corresponding ranking files. Also print the top-10 documents for each
-# dataset to stdout for the appendix of the final report.
 
 def main():
-    # load stop words from file
     with open(STOPWORDS_FILE, "r", encoding="utf-8") as f:
-        stop_words_string = f.read().strip()
-        stop_words_list = stop_words_string.split(",")
-    # print(stop_words_list)
+        stop_words = f.read().strip().split(",")
 
-    # parse all 50 topics (R101 - R150), title only
-    topics = topicsParser(QUERIES_FILE, stop_words_list)
-    # print(topics)
+    topics = topicsParser(QUERIES_FILE, stop_words)
 
-    # iterate Dataset101 ... Dataset150 in order
+    # outer loop over all 50 datasets (R101..R150)
     for i in range(101, 151):
         topic_id = "R" + str(i)
         dataset_folder = DATASET_ROOT + "/Dataset" + str(i)
 
-        if not os.path.isdir(dataset_folder):
-            print("[skip] " + dataset_folder + " not found")
-            continue
-        if topic_id not in topics:
-            print("[skip] no topic found for " + topic_id)
+        if not os.path.isdir(dataset_folder) or topic_id not in topics:
             continue
 
-        # call the parsing function
-        doc_collection = docParser(stop_words_list, dataset_folder)
-        # print(doc_collection)
+        coll    = docParser(stop_words, dataset_folder)
+        df_dict = df(coll)
+        scores  = bm25(coll, topics[topic_id]["terms"], df_dict)
 
-        # document frequencies
-        df_dict = df(doc_collection)
-        # print(df_dict)
+        # sort descending, break ties by docID
+        ranked = sorted(scores.items(), key=lambda x: (-x[1], x[0]))
 
-        # bm25 scores for the query
-        bm25_scores = bm25(doc_collection, topics[topic_id], df_dict)
-        # print(bm25_scores)
+        save_ranking(ranked, topic_id, "Baseline1", OUTPUT_DIR,
+                     "BM25_Score", title=topics[topic_id]["title"])
 
-        # sort descending by score, break ties by docID
-        ranked = sorted(bm25_scores.items(), key=lambda x: (-x[1], x[0]))
-        # print(ranked)
-
-        # write the .dat file and print the top-10 appendix
-        save_ranking(ranked, topic_id, "Baseline1", OUTPUT_DIR, "BM25_Score")
-
-        # print top-10 documents in descending order
+        # top-10 per dataset (printed to stdout for the appendix)
         print(topic_id + " (Doc_ID BM25_Score):")
         for doc_id, score in ranked[:10]:
             print(doc_id + " " + str(score))
         print()
+
 
 if __name__ == "__main__":
     main()
