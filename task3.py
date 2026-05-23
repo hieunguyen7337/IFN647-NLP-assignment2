@@ -1,3 +1,9 @@
+# IFN647 - Assignment 2 - Group 10
+# Members:
+#   - Nam Phong Le     (n12122882)
+#   - Khang Vo         (n12043052)
+#   - Nhu Hieu Nguyen  (n12194778)
+#
 # Task 2 - Model_C: JM Pseudo-Relevance Feedback + KL-Divergence Re-ranking
 #
 # Two-pass ranking that leverages pseudo relevance feedback (Week 6, slide 17)

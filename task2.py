@@ -1,3 +1,9 @@
+# IFN647 - Assignment 2 - Group 10
+# Members:
+#   - Nam Phong Le     (n12122882)
+#   - Khang Vo         (n12043052)
+#   - Nhu Hieu Nguyen  (n12194778)
+#
 # Task 1 (b) - Baseline2: Jelinek-Mercer smoothing language model
 #
 # For each topic i, use its title as query Q_i to compute the JM-smoothed
