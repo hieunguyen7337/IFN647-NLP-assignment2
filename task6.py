@@ -1,3 +1,9 @@
+# IFN647 - Assignment 2 - Group 10
+# Members:
+#   - Nam Phong Le     (n12122882)
+#   - Khang Vo         (n12043052)
+#   - Nhu Hieu Nguyen  (n12194778)
+#
 # Task 6 - Application Scenario and Future Work
 #
 # Prints the structured talking points for Task 6. The full narrative

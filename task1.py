@@ -1,3 +1,9 @@
+# IFN647 - Assignment 2 - Group 10
+# Members:
+#   - Nam Phong Le     (n12122882)
+#   - Khang Vo         (n12043052)
+#   - Nhu Hieu Nguyen  (n12194778)
+#
 # Task 1 (a) - Baseline1: BM25-based information retrieval model
 #
 # For each topic i, use its title as query Q_i to compute the BM25 score
